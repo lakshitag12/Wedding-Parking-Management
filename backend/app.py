@@ -4,8 +4,9 @@ import re
 from pathlib import Path
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, g, jsonify, request, send_from_directory
 from supabase import create_client
+from supabase.client import ClientOptions
 
 
 # -------------------- CONFIGURATION --------------------
@@ -18,15 +19,13 @@ load_dotenv(BASE_DIR / ".env")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY")
-SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY")
 
 if not all([
     SUPABASE_URL,
-    SUPABASE_PUBLISHABLE_KEY,
-    SUPABASE_SECRET_KEY
+    SUPABASE_PUBLISHABLE_KEY
 ]):
     raise RuntimeError(
-        "Missing Supabase credentials. Check backend/.env"
+        "Missing Supabase URL or publishable key. Check backend/.env"
     )
 
 # Used to validate staff login tokens.
@@ -35,12 +34,16 @@ auth_client = create_client(
     SUPABASE_PUBLISHABLE_KEY
 )
 
-# Server-side database client.
-# Never expose this client's secret key to the browser.
-db = create_client(
-    SUPABASE_URL,
-    SUPABASE_SECRET_KEY
-)
+def get_db_client():
+    """Return a request-scoped client using the signed-in staff JWT.
+
+    Queries therefore run under Supabase's authenticated role and RLS policies,
+    instead of relying on a project-wide secret/service-role key.
+    """
+    client = getattr(g, "supabase_db", None)
+    if client is None:
+        raise RuntimeError("Database client is unavailable before staff authentication.")
+    return client
 
 app = Flask(__name__)
 
@@ -72,8 +75,18 @@ def get_staff():
                 "Invalid login session.", 401
             )
 
+        g.supabase_db = create_client(
+            SUPABASE_URL,
+            SUPABASE_PUBLISHABLE_KEY,
+            options=ClientOptions(
+                headers={"Authorization": f"Bearer {token}"},
+                auto_refresh_token=False,
+                persist_session=False,
+            ),
+        )
+
         profile_result = (
-            db.table("profiles")
+            get_db_client().table("profiles")
             .select("id, auth_uid, full_name, role")
             .or_(f"id.eq.{user.id},auth_uid.eq.{user.id}")
             .maybe_single()
@@ -184,15 +197,20 @@ def get_events():
         return error
 
     try:
-        # Synchronize event dates using the database timezone.
+        # Keep event status in sync without requiring a project-wide secret key.
+        today = datetime.date.today().isoformat()
         try:
-            db.rpc("refresh_wedding_event_statuses").execute()
+            get_db_client().table("wedding_events").update(
+                {"status": "completed"}
+            ).lt("event_date", today).neq("status", "completed").execute()
+            get_db_client().table("wedding_events").update(
+                {"status": "active"}
+            ).eq("event_date", today).eq("status", "planned").execute()
         except Exception as sync_exc:
             print("Daily event status sync notice:", sync_exc)
-        today = datetime.date.today().isoformat()
 
         events = run_query(
-            db.table("wedding_events")
+            get_db_client().table("wedding_events")
             .select("event_id, event_name, event_date, status")
             .order("event_date", desc=True)
         )
@@ -233,7 +251,7 @@ def create_event():
 
     try:
         new_event = run_query(
-            db.table("wedding_events")
+            get_db_client().table("wedding_events")
             .insert({
                 "event_name": name,
                 "event_date": event_date,
@@ -276,7 +294,7 @@ def update_event(event_id):
 
     try:
         updated = run_query(
-            db.table("wedding_events")
+            get_db_client().table("wedding_events")
             .update(update_data)
             .eq("event_id", event_id)
             .select()
@@ -302,13 +320,13 @@ def get_slots():
 
     try:
         slots = run_query(
-            db.table("parking_slots")
+            get_db_client().table("parking_slots")
             .select("slot_id, slot_number, status")
             .order("slot_number")
         )
 
         sessions = run_query(
-            db.table("parking_sessions")
+            get_db_client().table("parking_sessions")
             .select(
                 "slot_id, vehicles(registration_number)"
             )
@@ -415,7 +433,7 @@ def register_entry():
     try:
         # Check that the event exists and is ACTIVE.
         event = run_query(
-            db.table("wedding_events")
+            get_db_client().table("wedding_events")
             .select("event_id, status")
             .eq("event_id", event_id)
             .maybe_single()
@@ -431,7 +449,7 @@ def register_entry():
 
         # Reuse an existing vehicle when its number is known.
         existing = run_query(
-            db.table("vehicles")
+            get_db_client().table("vehicles")
             .select("vehicle_id")
             .eq("registration_number", registration)
             .maybe_single()
@@ -441,7 +459,7 @@ def register_entry():
             vehicle_id = existing["vehicle_id"]
         else:
             new_vehicle = run_query(
-                db.table("vehicles")
+                get_db_client().table("vehicles")
                 .insert({
                     "registration_number": registration,
                     "vehicle_type": vehicle_type,
@@ -454,9 +472,23 @@ def register_entry():
 
             vehicle_id = new_vehicle["vehicle_id"]
 
+        active_session = run_query(
+            get_db_client().table("parking_sessions")
+            .select("session_id")
+            .eq("vehicle_id", vehicle_id)
+            .is_("exit_time", "null")
+            .maybe_single()
+        )
+        if active_session:
+            return response_error(
+                "This vehicle already has an active parking session. "
+                "Record its exit before registering it again.",
+                409,
+            )
+
         # Use the existing database function for slot assignment.
         result = run_query(
-            db.rpc(
+            get_db_client().rpc(
                 "register_vehicle_entry",
                 {
                     "p_event_id": event_id,
@@ -477,6 +509,12 @@ def register_entry():
     except Exception as exc:
         import traceback
         traceback.print_exc()
+        if "parking_sessions_one_active_vehicle_uidx" in str(exc):
+            return response_error(
+                "This vehicle already has an active parking session. "
+                "Record its exit before registering it again.",
+                409,
+            )
         return response_error("Entry failed: " + str(exc), 400)
 
 
@@ -502,7 +540,7 @@ def register_exit():
 
     try:
         result = run_query(
-            db.rpc(
+            get_db_client().rpc(
                 "register_vehicle_exit",
                 {
                     "p_registration_number": registration,
@@ -537,7 +575,7 @@ def get_history():
         event_id = int(request.args.get("event_id", ""))
 
         sessions = run_query(
-            db.table("parking_sessions")
+            get_db_client().table("parking_sessions")
             .select("""
                 entry_time,
                 exit_time,

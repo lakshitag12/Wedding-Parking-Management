@@ -32,6 +32,11 @@ BEGIN
     END IF;
 END $$;
 ALTER TABLE public.profiles ALTER COLUMN role SET DEFAULT 'pending';
+-- New Auth users receive pending profiles until an administrator assigns access.
+ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_role_check;
+ALTER TABLE public.profiles
+    ADD CONSTRAINT profiles_role_check
+    CHECK (role IN ('admin', 'manager', 'attendant', 'staff', 'pending'));
 UPDATE public.profiles SET auth_uid=id WHERE auth_uid IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS profiles_auth_uid_uidx ON public.profiles(auth_uid);
 
@@ -182,7 +187,7 @@ CREATE POLICY parking_sessions_staff_read ON public.parking_sessions FOR SELECT 
 CREATE POLICY parking_events_staff_read ON public.parking_events FOR SELECT TO authenticated
     USING (public.is_parking_staff());
 
--- Do not expose the app tables to unauthenticated clients. Flask uses service_role;
+-- Do not expose the app tables to unauthenticated clients. The Flask backend and
 -- browser pages use the authenticated role after a staff login.
 REVOKE ALL ON TABLE public.profiles, public.wedding_events, public.vehicles,
     public.parking_slots, public.parking_sessions, public.parking_events FROM anon, PUBLIC;

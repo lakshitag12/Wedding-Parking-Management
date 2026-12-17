@@ -143,7 +143,7 @@
     </main>
 
     <script type="module">
-        import { apiRequest, requireRole, signOutAndRedirect } from './app.js';
+        import { apiRequest, requireRole, signOutAndRedirect, supabase } from './app.js';
 
         // Allow all staff (admin, manager, attendant) on entry-exit
         const access = await requireRole(['admin', 'manager', 'attendant']);
@@ -412,6 +412,15 @@
                 } catch (apiError) {
                     console.warn('API entry notice, attempting direct DB procedure:', apiError);
 
+                    // Preserve backend validation/conflict errors instead of hiding
+                    // them behind a direct-DB retry.
+                    if (Number.isInteger(apiError.status)) {
+                        statusEl.textContent = '❌ Entry failed: ' + apiError.message;
+                        statusEl.style.color = '#dc2626';
+                        submitBtn.disabled = false;
+                        return;
+                    }
+
                     // 2. Direct Supabase Fallback using register_vehicle_entry RPC
                     try {
                         // Ensure vehicle exists in vehicles table
@@ -434,7 +443,11 @@
                         if (rpcErr) throw rpcErr;
                         assignedSlot = rpcData && rpcData[0] ? rpcData[0].assigned_slot_number : 'allocated';
                     } catch (dbErr) {
-                        statusEl.textContent = '❌ Entry failed: ' + (dbErr.message || apiError.message);
+                        const alreadyParked = dbErr.message?.includes('parking_sessions_one_active_vehicle_uidx');
+                        const message = alreadyParked
+                            ? 'This vehicle already has an active parking session. Record its exit before registering it again.'
+                            : (dbErr.message || apiError.message);
+                        statusEl.textContent = '❌ Entry failed: ' + message;
                         statusEl.style.color = '#dc2626';
                         submitBtn.disabled = false;
                         return;

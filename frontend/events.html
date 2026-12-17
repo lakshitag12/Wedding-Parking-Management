@@ -98,7 +98,7 @@
     </main>
 
     <script type="module">
-        import { apiRequest, requireRole, signOutAndRedirect } from './app.js';
+        import { apiRequest, requireRole, signOutAndRedirect, supabase } from './app.js';
 
         // Allow all staff (admin, manager, attendant) to access and manage events
         const access = await requireRole(['admin', 'manager', 'attendant']);
@@ -205,6 +205,12 @@
                         // Action buttons
                         const actionsRow = document.createElement('div');
                         actionsRow.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding-top:8px; border-top:1px dashed #e2e8f0;';
+
+                        const dashboardLink = document.createElement('a');
+                        dashboardLink.href = `dashboard.html?event_id=${encodeURIComponent(event.event_id)}`;
+                        dashboardLink.className = 'btn-sm event-dashboard-open';
+                        dashboardLink.textContent = '📊 Open Dashboard';
+                        actionsRow.appendChild(dashboardLink);
 
                         if (event.status !== 'active') {
                             const activateBtn = document.createElement('button');
