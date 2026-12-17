@@ -14,14 +14,23 @@
 
         <div class="page-header">
             <div>
-                <h1>Parking Dashboard</h1>
+                <h1 id="dashboard-title">Parking Dashboard</h1>
                 <p id="welcome-msg" class="welcome-msg">Welcome back!</p>
             </div>
             <button id="logout-button" class="logout-btn">Sign Out</button>
         </div>
 
-        <!-- Live Active Event Banner (Dynamically populated) -->
+        <!-- Selected event dashboard summary -->
         <div id="event-banner-container"></div>
+
+        <section class="section-card event-dashboard-picker">
+            <div class="section-card-header">
+                <h2>Event Dashboards</h2>
+            </div>
+            <p class="section-desc">Open an event to view its own parking activity and slot usage.</p>
+            <div id="event-dashboard-list" class="event-dashboard-list"></div>
+            <p id="event-dashboard-status" class="form-status"></p>
+        </section>
 
         <!-- Stats cards -->
         <div class="stats-row">
@@ -35,14 +44,14 @@
             <div class="stat-card stat-available">
                 <span class="stat-icon">✅</span>
                 <div>
-                    <p class="stat-label">Available</p>
+                    <p class="stat-label">Available (Shared)</p>
                     <p class="stat-value" id="available-count">—</p>
                 </div>
             </div>
             <div class="stat-card stat-occupied">
                 <span class="stat-icon">🚗</span>
                 <div>
-                    <p class="stat-label">Occupied</p>
+                    <p class="stat-label">This Event</p>
                     <p class="stat-value" id="occupied-count">—</p>
                 </div>
             </div>
@@ -53,6 +62,13 @@
                     <p class="stat-value" id="unavailable-count">—</p>
                 </div>
             </div>
+            <div class="stat-card stat-other-events">
+                <span class="stat-icon">↗</span>
+                <div>
+                    <p class="stat-label">Other Events</p>
+                    <p class="stat-value" id="other-event-count">—</p>
+                </div>
+            </div>
         </div>
 
         <!-- Parking Grid -->
@@ -61,7 +77,8 @@
                 <h2>Live Parking Map</h2>
                 <div class="legend">
                     <span><i class="dot available"></i> Available</span>
-                    <span><i class="dot occupied"></i> Occupied</span>
+                <span><i class="dot occupied"></i> This event</span>
+                <span><i class="dot occupied-other"></i> Other events</span>
                     <span><i class="dot unavailable"></i> Unusable</span>
                 </div>
             </div>
@@ -127,9 +144,7 @@
                     .from('wedding_events')
                     .select('event_id, event_name, event_date, status');
 
-                if (!events) return;
-
-                let activeEventToday = null;
+                if (!events) return [];
 
                 for (const ev of events) {
                     let expectedStatus = ev.status;
@@ -147,37 +162,89 @@
                         ev.status = expectedStatus;
                     }
 
-                    if (ev.status === 'active') {
-                        activeEventToday = ev;
-                    }
                 }
 
-                // Render Banner
-                renderEventBanner(activeEventToday);
+                return events;
             } catch (err) {
                 console.warn('Daily status sync notice:', err);
+                return [];
             }
         }
 
-        // Render Live Event Status Banner
-        function renderEventBanner(activeEvent) {
+        function chooseDashboardEvent(events) {
+            const params = new URLSearchParams(window.location.search);
+            const requestedId = params.get('event_id');
+            const requestedEvent = events.find(event => String(event.event_id) === requestedId);
+            if (requestedEvent) return requestedEvent;
+
+            const todayStr = new Date().toISOString().split('T')[0];
+            const defaultEvent = events.find(event => event.status === 'active' && event.event_date === todayStr)
+                || events[0]
+                || null;
+
+            if (defaultEvent) {
+                params.set('event_id', defaultEvent.event_id);
+                window.history.replaceState({}, '', `${window.location.pathname}?${params.toString()}`);
+            }
+            return defaultEvent;
+        }
+
+        function renderEventDashboards(events, selectedEvent) {
+            const list = document.getElementById('event-dashboard-list');
+            const status = document.getElementById('event-dashboard-status');
+            list.replaceChildren();
+
+            if (events.length === 0) {
+                status.textContent = 'No events yet. Add an event to create its dashboard.';
+                return;
+            }
+
+            status.textContent = '';
+            const statusOrder = { active: 0, planned: 1, completed: 2 };
+            const orderedEvents = [...events].sort((a, b) =>
+                (statusOrder[a.status] ?? 3) - (statusOrder[b.status] ?? 3)
+                || b.event_date.localeCompare(a.event_date)
+                || a.event_name.localeCompare(b.event_name)
+            );
+            orderedEvents.forEach(event => {
+                const link = document.createElement('a');
+                link.className = 'event-dashboard-card';
+                if (selectedEvent && String(event.event_id) === String(selectedEvent.event_id)) {
+                    link.classList.add('selected');
+                    link.setAttribute('aria-current', 'page');
+                }
+                link.href = `dashboard.html?event_id=${encodeURIComponent(event.event_id)}`;
+
+                const name = document.createElement('strong');
+                name.textContent = event.event_name;
+                const date = document.createElement('span');
+                date.textContent = event.event_date;
+                const state = document.createElement('span');
+                state.className = `badge badge-${event.status}`;
+                state.textContent = event.status.toUpperCase();
+
+                link.append(name, date, state);
+                list.appendChild(link);
+            });
+        }
+
+        // Render the selected event banner.
+        function renderEventBanner(selectedEvent) {
             const container = document.getElementById('event-banner-container');
             if (!container) return;
 
-            if (activeEvent) {
-                container.innerHTML = `
-                    <div class="active-banner">
-                        <div class="banner-left">
-                            <span class="pulse-dot"></span>
-                            <div>
-                                <strong>LIVE EVENT TODAY: ${activeEvent.event_name}</strong>
-                                <p>Event Date: ${activeEvent.event_date} &bull; Parking system is ACTIVE and ready to allocate parking slots.</p>
-                            </div>
-                        </div>
-                        <a href="entry-exit.html" class="btn-banner">Register Vehicle Entry &rarr;</a>
-                    </div>
-                `;
+            if (selectedEvent) {
+                document.getElementById('dashboard-title').textContent = `${selectedEvent.event_name} Dashboard`;
+                const banner = document.createElement('div');
+                banner.className = selectedEvent.status === 'active' ? 'active-banner' : 'event-dashboard-banner';
+                const title = document.createElement('strong');
+                title.textContent = `Dashboard: ${selectedEvent.event_name}`;
+                const metadata = document.createElement('span');
+                metadata.textContent = `${selectedEvent.event_date} · ${selectedEvent.status.toUpperCase()}`;
+                banner.append(title, metadata);
+                container.replaceChildren(banner);
             } else {
+                document.getElementById('dashboard-title').textContent = 'Parking Dashboard';
                 container.innerHTML = `
                     <div class="warning-banner">
                         <div class="banner-left">
@@ -194,7 +261,7 @@
         }
 
         // Fetch and render parking grid
-        async function refreshParkingGrid() {
+        async function refreshParkingGrid(selectedEventId) {
             const grid = document.getElementById('parking-grid');
             const gridStatus = document.getElementById('grid-status');
 
@@ -208,44 +275,67 @@
 
                 const { data: sessions, error: sessionsError } = await supabase
                     .from('parking_sessions')
-                    .select('slot_id, vehicles(registration_number)')
+                    .select('event_id, slot_id, vehicles(registration_number), wedding_events(event_name)')
                     .is('exit_time', null);
 
                 if (sessionsError) throw sessionsError;
 
-                const vehicleBySlot = new Map();
+                const sessionBySlot = new Map();
                 sessions.forEach(s => {
-                    vehicleBySlot.set(s.slot_id, s.vehicles?.registration_number || 'Unknown');
+                    sessionBySlot.set(s.slot_id, s);
                 });
 
+                const selectedId = selectedEventId == null ? null : String(selectedEventId);
+                const thisEventSessions = selectedId == null
+                    ? sessions
+                    : sessions.filter(s => String(s.event_id) === selectedId);
+                const otherEventSessions = selectedId == null
+                    ? []
+                    : sessions.filter(s => String(s.event_id) !== selectedId);
                 const occupiedSlots = new Set(sessions.map(s => s.slot_id));
                 const unavailableSlots = slots.filter(s => s.status === 'unavailable');
                 const availableCount = slots.filter(s => s.status !== 'unavailable' && !occupiedSlots.has(s.slot_id)).length;
 
                 document.getElementById('total-count').textContent = slots.length;
                 document.getElementById('available-count').textContent = availableCount;
-                document.getElementById('occupied-count').textContent = occupiedSlots.size;
+                document.getElementById('occupied-count').textContent = thisEventSessions.length;
                 document.getElementById('unavailable-count').textContent = unavailableSlots.length;
+                document.getElementById('other-event-count').textContent = otherEventSessions.length;
 
                 grid.replaceChildren();
                 gridStatus.textContent = '';
 
                 slots.forEach(slot => {
-                    const occupied = occupiedSlots.has(slot.slot_id);
+                    const session = sessionBySlot.get(slot.slot_id);
+                    const belongsToSelectedEvent = session && (
+                        selectedId == null || String(session.event_id) === selectedId
+                    );
                     const state = slot.status === 'unavailable' ? 'unavailable'
-                        : occupied ? 'occupied' : 'available';
+                        : !session ? 'available'
+                        : belongsToSelectedEvent ? 'occupied' : 'occupied-other';
 
                     const tile = document.createElement('div');
                     tile.className = `parking-slot ${state}`;
-                    tile.title = occupied
-                        ? `P${slot.slot_number} — ${vehicleBySlot.get(slot.slot_id)}`
-                        : `P${slot.slot_number} — ${state}`;
+                    const eventName = session?.wedding_events?.event_name || 'another event';
+                    const vehicleNumber = session?.vehicles?.registration_number || 'Unknown';
+                    tile.title = state === 'occupied-other'
+                        ? `P${slot.slot_number} — In use by ${eventName}`
+                        : session
+                            ? `P${slot.slot_number} — ${vehicleNumber}`
+                            : `P${slot.slot_number} — ${state}`;
 
-                    tile.innerHTML = `
-                        <div class="slot-number">P${slot.slot_number}</div>
-                        <div class="slot-registration">${occupied ? vehicleBySlot.get(slot.slot_id) : 'No vehicle'}</div>
-                        <div class="slot-status">${state.charAt(0).toUpperCase() + state.slice(1)}</div>
-                    `;
+                    const slotNumber = document.createElement('div');
+                    slotNumber.className = 'slot-number';
+                    slotNumber.textContent = `P${slot.slot_number}`;
+                    const registration = document.createElement('div');
+                    registration.className = 'slot-registration';
+                    registration.textContent = state === 'occupied-other'
+                        ? `In use by ${eventName}`
+                        : session ? vehicleNumber : 'No vehicle';
+                    const statusLabel = document.createElement('div');
+                    statusLabel.className = 'slot-status';
+                    statusLabel.textContent = state === 'occupied-other' ? 'Other event' : state;
+                    tile.append(slotNumber, registration, statusLabel);
                     grid.appendChild(tile);
                 });
 
@@ -255,8 +345,11 @@
         }
 
         // Initialize
-        await syncDailyEventStatuses();
-        await refreshParkingGrid();
+        const events = await syncDailyEventStatuses();
+        const selectedEvent = chooseDashboardEvent(events);
+        renderEventDashboards(events, selectedEvent);
+        renderEventBanner(selectedEvent);
+        await refreshParkingGrid(selectedEvent?.event_id);
     </script>
 
     <script src="sidebar.js"></script>

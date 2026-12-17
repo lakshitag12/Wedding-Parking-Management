@@ -78,16 +78,20 @@ export async function apiRequest(path, options = {}) {
         try {
             result = JSON.parse(payload);
         } catch {
-            throw new Error(
+            const error = new Error(
                 response.ok
                     ? 'The server returned an unexpected response.'
                     : `Request failed (${response.status}).`
             );
+            error.status = response.status;
+            throw error;
         }
     }
 
     if (!response.ok) {
-        throw new Error(result.error || 'The request could not be completed.');
+        const error = new Error(result.error || 'The request could not be completed.');
+        error.status = response.status;
+        throw error;
     }
 
     return result;

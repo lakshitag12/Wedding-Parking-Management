@@ -6,17 +6,16 @@ Off Campus Code:6E6Y5D
 
 ## Supabase configuration
 
-The browser client in `frontend/app.js` uses the Supabase URL and publishable key. The server loads `backend/.env`; keep its secret key private and never commit it. The backend secret must be a Supabase secret/service-role key for the same project as the URL and browser publishable key.
+The browser client in `frontend/app.js` uses the Supabase URL and publishable key. The server loads `backend/.env`, validates each staff session, and makes database requests with that user's token so Supabase Row Level Security remains in force. The normal web app does not need a project secret key.
 
 Create `backend/.env` with:
 
 ```text
 SUPABASE_URL=https://<your-project-ref>.supabase.co
 SUPABASE_PUBLISHABLE_KEY=<your-project-publishable-key>
-SUPABASE_SECRET_KEY=<your-project-secret-key>
 ```
 
-The repo ignores `backend/.env`. The frontend publishable key is public by design; never place the secret key in frontend files.
+The repo ignores `backend/.env`. The frontend publishable key is public by design. `SUPABASE_SECRET_KEY` is optional and is used only by the separate `backend/create_admin.py` utility; keep it private and never place it in frontend files.
 
 ## Database setup
 
@@ -31,11 +30,11 @@ The app uses `profiles`, `wedding_events`, `vehicles`, `parking_slots`, `parking
 
 These scripts are idempotent and preserve existing rows. If the earlier schema migration was already run before the legacy-vehicle fix, run `database/06_fix_legacy_vehicle_columns.sql` once in the SQL Editor. `database/remote_dump.sql` is only a partial metadata export and must not be used to initialize or restore a project. `database/05_fix_event_access_and_status.sql`, `database/GRANT_PERMISSIONS.sql`, and `database/access.sql` are compatibility/deprecation stubs; do not run legacy broad-access scripts. The `supabase/migrations` directory has a single current app-schema migration; older migrations are retained as no-ops to prevent destructive or incompatible setup steps.
 
-The schema script configures staff-only RLS, grants backend access to the server key, and keeps profile IDs compatible with Supabase Auth. New Auth users receive a `pending` profile and cannot use staff features until explicitly assigned a role. Create users through **Authentication → Users**, then run `UPDATE public.profiles SET role = 'attendant' WHERE auth_uid = '<auth-user-uuid>';` or set `role = 'admin'` for an administrator. Do not use default/demo passwords.
+The schema script configures staff-only RLS and keeps profile IDs compatible with Supabase Auth. New Auth users receive a `pending` profile and cannot use staff features until explicitly assigned a role. Create users through **Authentication → Users**, then run `UPDATE public.profiles SET role = 'attendant' WHERE auth_uid = '<auth-user-uuid>';` or set `role = 'admin'` for an administrator. Do not use default/demo passwords.
 
 ## Run locally
 
-Install dependencies with `python3 -m pip install -r requirements.txt`, then run:
+Install dependencies with `python3 -m pip install -r requirements.txt`, copy `backend/.env.example` to `backend/.env`, set the project URL and publishable key, then run:
 
 ```bash
 python3 backend/app.py
